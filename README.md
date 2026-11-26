@@ -73,6 +73,33 @@ corriendo antes de `cdk synth`/`cdk deploy`.
    aws lambda invoke --function-name digest-daily /dev/stdout
    ```
 
+## Despliegue continuo (GitHub Actions)
+
+`.github/workflows/deploy.yml` ejecuta los tests en cada push y PR, y en
+cada push a `main` hace `cdk deploy AwsNewsDigestStack`. Se autentica en AWS
+por OIDC: no hay claves de AWS guardadas en GitHub.
+
+Configuración (una sola vez):
+
+1. Desplegar el rol que asume GitHub:
+
+   ```bash
+   cdk deploy GithubDeployRoleStack
+   ```
+
+   Si la cuenta ya tiene un proveedor OIDC para
+   `token.actions.githubusercontent.com` (solo puede haber uno), pon su ARN
+   en `github_oidc_provider_arn` de `cdk.json` antes de desplegar
+   (`aws iam list-open-id-connect-providers`).
+2. En el repo de GitHub, *Settings → Secrets and variables → Actions →
+   Variables*, crear `AWS_DEPLOY_ROLE_ARN` (output `DeployRoleArn` del paso
+   anterior) y `AWS_REGION` (p.ej. `eu-west-1`).
+3. Opcional: en *Settings → Environments → production*, activar *Required
+   reviewers* para aprobar cada despliegue a mano.
+
+El parámetro SSM `/news-digest/telegram` sigue creándose a mano (paso de
+Deploy de arriba); el pipeline no lo toca.
+
 ## Configuración (contexto CDK, `cdk.json` o `-c clave=valor`)
 
 | Clave | Uso |
