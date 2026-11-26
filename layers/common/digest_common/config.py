@@ -125,6 +125,9 @@ METRIC_NAMESPACE = "AwsNewsDigest"
 
 # Score mínimo (1-10, asignado por el LLM) para considerar un item relevante.
 MIN_RELEVANCE_SCORE = int(env("MIN_RELEVANCE_SCORE", "6"))
+# Relevantes que no caben en DAILY_ITEM_LIMIT y se guardan para el botón
+# «Ver N más» (el resto se descarta).
+EXTRA_ITEM_LIMIT = int(env("EXTRA_ITEM_LIMIT", "15"))
 # Entradas por llamada al LLM.
 ANALYSIS_BATCH_SIZE = int(env("ANALYSIS_BATCH_SIZE", "10"))
 WEEKLY_COST_REPORT = env("WEEKLY_COST_REPORT", "true").lower() == "true"

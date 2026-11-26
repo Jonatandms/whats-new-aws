@@ -123,10 +123,16 @@ Deploy de arriba); el pipeline no lo toca.
 - **Kill switch por fuente**: escribe un item `pk=CONFIG#sources`,
   `sk=<slug>`, `enabled=false` en la tabla para desactivar una fuente sin
   redeploy (slugs en `layers/common/digest_common/config.py`).
-- **Formato del digest**: un único mensaje con los items numerados y una
-  fila de botones `N 👍 / N 👎 / N 💬` por item (se parte en varios mensajes
-  solo si supera los 4096 caracteres de Telegram). La cabecera indica
-  cuántos relevantes hubo en total si se superó `daily_item_limit`.
+- **Formato del digest**: una cabecera (el único mensaje que notifica) y un
+  mensaje silencioso por noticia, sin botones. Si hubo más relevantes que
+  `daily_item_limit`, la cabecera lleva un botón «Ver N más» que envía el
+  resto (hasta 15) solo si se pulsa.
+- **Feedback**: reacción nativa de Telegram sobre una noticia (👍 ❤ 🔥… →
+  positivo; 👎 💩 😴… → negativo; quitarla borra el voto) y *responder* a la
+  noticia para dar el motivo (el bot confirma reaccionando ✍). Responder solo
+  con 👍/👎 también cuenta como voto. Las reacciones requieren que el webhook
+  pida `message_reaction` en `allowed_updates`; `digest-daily` lo comprueba
+  y re-registra el webhook automáticamente si hace falta.
 - **Relevancia y orden**: el LLM analiza las entradas en lotes de 10 y da a
   cada una un score 1-10. Entran las que llegan a `min_relevance_score`,
   ordenadas por score más pequeños bonus (`lambdas/digest_daily/ranking.py`):

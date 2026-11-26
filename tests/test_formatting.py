@@ -1,4 +1,4 @@
-from formatting import build_message_text, format_header, format_item, pack_messages
+from digest_common.formatting import FEEDBACK_HINT, format_header, format_item, more_button_label
 
 
 def _item(**overrides):
@@ -52,16 +52,15 @@ def test_header_without_discards_and_with_cost_warning():
     assert header.startswith("⚠️")
 
 
-def test_pack_messages_single_message_when_it_fits():
-    assert pack_messages("header", ["a" * 100] * 8) == [[0, 1, 2, 3, 4, 5, 6, 7]]
+def test_header_includes_feedback_hint():
+    header = format_header("2026-11-26", shown=8, relevant_total=19, analyzed_total=60, cost_usd=0.0, cost_threshold_usd=1.0)
+    assert FEEDBACK_HINT in header
 
 
-def test_pack_messages_splits_and_respects_limit():
-    header = "h" * 50
-    blocks = ["b" * 900] * 8
-    groups = pack_messages(header, blocks, limit=4096)
-    assert [i for g in groups for i in g] == list(range(8))
-    assert len(groups) > 1
-    for n, group in enumerate(groups):
-        text = build_message_text(header if n == 0 else None, [blocks[i] for i in group])
-        assert len(text) <= 4096
+def test_format_item_shows_score_and_extra_sources():
+    text = format_item(1, _item(score=8, source_count=3))
+    assert "AWS Compute Blog · +2 fuentes · 8/10" in text
+
+
+def test_more_button_label():
+    assert more_button_label(11) == "Ver 11 más"

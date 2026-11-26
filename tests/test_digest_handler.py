@@ -29,8 +29,8 @@ def env(monkeypatch):
     entries = [FeedEntry(guid=f"g{i}", title=f"Item {i}", link=f"https://x/{i}", summary="s") for i in range(n_entries)]
     sent = []
 
-    def fake_send(chat_id, text, reply_markup=None, **kwargs):
-        sent.append({"text": text, "keyboard": reply_markup})
+    def fake_send(chat_id, text, reply_markup=None, disable_notification=False, **kwargs):
+        sent.append({"text": text, "keyboard": reply_markup, "silent": disable_notification})
         return {"result": {"message_id": 1000 + len(sent)}}
 
     def one_hot(text):
@@ -38,9 +38,11 @@ def env(monkeypatch):
         return [1.0 if j == i else 0.0 for j in range(n_entries)]
 
     monkeypatch.setattr(handler, "dynamo", fake_dynamo)
+    monkeypatch.setattr(handler.delivery, "dynamo", fake_dynamo)
     monkeypatch.setattr(handler, "fetch_entries", lambda url, max_age_days=None: entries)
     monkeypatch.setattr(handler, "_publish_metrics", lambda *a: None)
     monkeypatch.setattr(handler.telegram, "send_message", fake_send)
+    monkeypatch.setattr(handler.telegram, "ensure_webhook_allowed_updates", lambda: False)
     monkeypatch.setattr(handler.bedrock, "get_embedding", one_hot)
     batch_calls = []
 
@@ -70,13 +72,22 @@ def test_sends_single_message_with_counter_and_marks_all_seen(env):
     result = handler.lambda_handler({}, None)
 
     assert result == {"status": "sent", "item_count": 8, "relevant_count": 10}
-    assert len(sent) == 1
-    assert "8 de 10 relevantes" in sent[0]["text"]
-    assert len(sent[0]["keyboard"]["inline_keyboard"]) == 8
+    # cabecera con notificación + 8 noticias silenciosas sin botones
+    assert len(sent) == 9
+    header = sent[0]
+    assert "8 de 10 relevantes" in header["text"]
+    assert header["silent"] is False
+    assert header["keyboard"]["inline_keyboard"][0][0]["text"] == "Ver 2 más"
+    assert header["keyboard"]["inline_keyboard"][0][0]["callback_data"] == "more|20261126"
+    assert all(m["silent"] and m["keyboard"] is None for m in sent[1:])
+
     meta = fake_dynamo.get_item("DIGEST#2026-11-26", "META")
     assert [it["index"] for it in meta["items"]] == list(range(1, 9))
-    assert all(it["message_id"] == 1001 for it in meta["items"])
-    # los 2 que no caben también se marcan (se informan en la cabecera)
+    assert [it["message_id"] for it in meta["items"]] == list(range(1002, 1010))
+    # los que no caben quedan guardados para «Ver más», numerados a continuación
+    assert [it["index"] for it in meta["extra_items"]] == [9, 10]
+    # cada noticia queda mapeada a su mensaje para las reacciones
+    assert fake_dynamo.get_item("MSG#42", "1002")["short_id"] == meta["items"][0]["hash"][:10]
     assert len(_seen(fake_dynamo)) == 10
 
 
@@ -135,6 +146,7 @@ def test_low_scores_are_filtered_and_items_ranked_by_score(env):
     titles = [it["title"] for it in fake_dynamo.get_item("DIGEST#2026-11-26", "META")["items"]]
     assert titles == ["Item 7", "Item 5", "Item 2"]
     assert "3 relevantes" in sent[0]["text"]
+    assert sent[0]["keyboard"] is None  # sin sobrantes no hay botón «Ver más»
     # los descartados por score también se marcan como vistos
     assert len(_seen(fake_dynamo)) == 10
 

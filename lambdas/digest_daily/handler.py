@@ -6,9 +6,9 @@ from decimal import Decimal
 
 import boto3
 import ranking
-from digest_common import bedrock, config, dedup, dynamo, hashing, telegram
+from digest_common import bedrock, config, dedup, delivery, dynamo, hashing, telegram
+from digest_common.formatting import format_header, more_button_label
 from feeds import fetch_entries
-from formatting import build_message_text, format_header, format_item, pack_messages
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -47,14 +47,20 @@ def _get_chat_id() -> str | None:
     return item["chat_id"] if item else None
 
 
-def _save_digest(today: str, previous_items: list[dict], new_items: list[dict]) -> None:
+def _save_digest(today: str, previous_items: list[dict], new_items: list[dict], extra_items: list[dict]) -> None:
     """Añade los items al DIGEST del día en vez de sobrescribirlo: si la
     Lambda se ejecuta dos veces el mismo día (reintento, invocación manual),
-    los botones del primer mensaje siguen resolviendo sus items."""
+    el feedback sobre los mensajes anteriores sigue resolviendo sus items.
+    `extra_items` son los relevantes que no cupieron, enviables con el botón
+    «Ver N más» (los de esta ejecución sustituyen a los de una anterior)."""
     dynamo.put_item(
         f"DIGEST#{today}",
         "META",
-        {"items": previous_items + new_items, "sent_at": dt.datetime.now(dt.timezone.utc).isoformat()},
+        {
+            "items": previous_items + new_items,
+            "extra_items": extra_items,
+            "sent_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        },
     )
 
 
@@ -144,23 +150,24 @@ def _analyze_batch(clusters: list[list[dict]], profile_text: str):
     return pairs, result.input_tokens, result.output_tokens
 
 
-def _send_digest(chat_id: str, today: str, header: str, items: list[dict]) -> None:
-    """Envía el digest agrupando los items en el menor número de mensajes
-    posible (normalmente uno). Anota en cada item `index` y `message_id`,
-    que el webhook usa para reconstruir el teclado del mensaje."""
-    compact_date = _compact_date(today)
-    blocks = [format_item(item["index"], item) for item in items]
-
-    for message_num, block_indices in enumerate(pack_messages(header, blocks)):
-        message_items = [items[i] for i in block_indices]
-        text = build_message_text(header if message_num == 0 else None, [blocks[i] for i in block_indices])
+def _send_digest(chat_id: str, today: str, header: str, items: list[dict], extra_count: int) -> None:
+    """Cabecera (único mensaje con notificación, con el botón «Ver N más» si
+    sobraron relevantes) y después un mensaje silencioso por noticia."""
+    keyboard = None
+    if extra_count:
         keyboard = telegram.build_keyboard(
-            [telegram.feedback_row(compact_date, it["hash"][:10], index=it["index"]) for it in message_items]
+            [[{"text": more_button_label(extra_count), "callback_data": telegram.make_more_callback_data(_compact_date(today))}]]
         )
-        resp = telegram.send_message(chat_id, text, reply_markup=keyboard)
-        message_id = resp["result"]["message_id"]
-        for it in message_items:
-            it["message_id"] = message_id
+    telegram.send_message(chat_id, header, reply_markup=keyboard)
+    delivery.send_items(chat_id, today, items)
+
+
+def _ensure_reactions_enabled() -> None:
+    try:
+        if telegram.ensure_webhook_allowed_updates():
+            logger.info("Webhook re-registrado para recibir reacciones (message_reaction)")
+    except Exception:
+        logger.exception("No se pudo comprobar/actualizar allowed_updates del webhook")
 
 
 def lambda_handler(event, context):
@@ -210,6 +217,7 @@ def lambda_handler(event, context):
 
     analyzed_items = ranking.rank(analyzed_items)
     top_items = analyzed_items[: config.DAILY_ITEM_LIMIT]
+    extra_items = analyzed_items[config.DAILY_ITEM_LIMIT : config.DAILY_ITEM_LIMIT + config.EXTRA_ITEM_LIMIT]
 
     cost_usd = bedrock.estimate_cost_usd(total_input_tokens, total_output_tokens)
     _publish_metrics(total_input_tokens + total_output_tokens, cost_usd)
@@ -222,11 +230,13 @@ def lambda_handler(event, context):
             status = {"status": "no_chat_id"}
         else:
             previous_items = _load_digest_items(today)
-            for index, item in enumerate(top_items, start=1):
+            # Numeración continua: los de «Ver más» siguen tras los enviados.
+            for index, item in enumerate(top_items + extra_items, start=1):
                 item["index"] = index
-            # Se guarda antes de enviar: si el envío falla a medias, los
-            # botones de lo que sí llegó siguen apuntando a items existentes.
-            _save_digest(today, previous_items, top_items)
+            # Se guarda antes de enviar: si el envío falla a medias, el
+            # feedback sobre lo que sí llegó sigue apuntando a items existentes.
+            _save_digest(today, previous_items, top_items, extra_items)
+            _ensure_reactions_enabled()
             header = format_header(
                 today,
                 shown=len(top_items),
@@ -235,8 +245,8 @@ def lambda_handler(event, context):
                 cost_usd=cost_usd,
                 cost_threshold_usd=config.COST_ALERT_THRESHOLD_USD,
             )
-            _send_digest(chat_id, today, header, top_items)
-            _save_digest(today, previous_items, top_items)  # ahora con message_id
+            _send_digest(chat_id, today, header, top_items, len(extra_items))
+            _save_digest(today, previous_items, top_items, extra_items)  # ahora con message_id
             status = {
                 "status": "sent",
                 "item_count": len(top_items),
