@@ -29,6 +29,8 @@
     "daily_item_limit": 8,
     "dedup_ttl_days": 40,
     "max_entry_age_days": 7,
+    "min_relevance_score": 6,
+    "weekly_cost_report": true,
     "digest_hour": "9",
     "digest_minute": "0",
     "profile_week_day": "MON",
@@ -36,9 +38,6 @@
     "profile_minute": "0",
     "schedule_timezone": "Europe/Madrid",
     "cost_alert_threshold_usd": 1.0,
-    "alert_email": "",
-
-    "github_repo": "Jonatandms/whats-new-aws",
-    "github_oidc_provider_arn": ""
+    "alert_email": ""
   }
 }

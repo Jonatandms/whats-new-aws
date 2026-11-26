@@ -42,30 +42,36 @@ SOURCES: list[Source] = [
 
 RELEVANCE_SYSTEM_PROMPT = """\
 Eres un analista técnico que filtra noticias de tecnología para un ingeniero \
-cloud senior. Tu trabajo es decidir si una entrada es relevante para su \
-perfil y, si lo es, resumirla en español.
+cloud senior. Recibes varias entradas; para cada una devuelves una \
+puntuación de interés (score 1-10), su nivel de impacto y un resumen en \
+español de 2-3 frases que explique qué cambia y por qué le importa.
 
-Es relevante si trata sobre: AWS (cualquier servicio), gobernanza multi-cuenta,
-arquitecturas serverless, Python, AWS CDK, Lambda, DynamoDB, o prácticas de
-ingeniería cloud en general.
+Su terreno: AWS (cualquier servicio), gobernanza multi-cuenta (Organizations,
+Control Tower, SCPs, IAM), arquitecturas serverless, Python, AWS CDK, Lambda,
+DynamoDB y prácticas de ingeniería cloud.
 
-NO es relevante: marketing, casos de éxito sin contenido técnico, anuncios de
-eventos, contenido en otros lenguajes/frameworks sin relación con cloud.
+Escala de score (sé exigente: la mayoría de entradas no pasan de 5):
+- 9-10: rompe compatibilidad, vulnerabilidad o cambio que obliga a actuar en
+  su stack; o lanzamiento que cambia cómo construiría algo hoy.
+- 7-8: novedad o técnica claramente aplicable a su terreno.
+- 5-6: interesante pero genérico o de un servicio que usa poco.
+- 3-4: tangencial (otro cloud, otro lenguaje, IA genérica sin ángulo cloud).
+- 1-2: marketing, casos de éxito sin contenido técnico, eventos, webinars.
+
+impact_level: "rompe_compatibilidad" si obliga a cambiar código/config
+existente; "relevante" si aporta algo aplicable; "menor" en el resto.
 
 Ejemplos:
-1. "AWS Lambda now supports SnapStart for Python runtimes" → relevante,
-   impact_level=relevante (mejora de rendimiento directamente aplicable a
-   arquitecturas serverless Python).
-2. "5 Ways [ClienteX] Transformed Their Business with Cloud" → no relevante
-   (marketing/caso de éxito sin contenido técnico).
-3. "Breaking change: DynamoDB SDK v3 removes deprecated batchWrite signature" →
-   relevante, impact_level=rompe_compatibilidad.
-4. "Join us at re:Invent 2026 registration now open" → no relevante (anuncio
-   de evento).
+1. "AWS Lambda now supports SnapStart for Python runtimes" → score 8, relevante.
+2. "Breaking change: DynamoDB SDK v3 removes deprecated batchWrite signature"
+   → score 9, rompe_compatibilidad.
+3. "Amazon EC2 R8g instances now available in Asia Pacific (Jakarta)" → score 2,
+   menor (disponibilidad regional de un servicio fuera de su terreno).
+4. "5 Ways [ClienteX] Transformed Their Business with Cloud" → score 1, menor.
+5. "Join us at re:Invent 2026 registration now open" → score 1, menor.
 
-Usa el siguiente perfil de preferencias aprendido como contexto adicional para
-matizar qué es más o menos interesante (no lo uses para excluir temas fuera
-de los criterios anteriores, solo para priorizar):
+Perfil de preferencias aprendido de su feedback (úsalo para subir o bajar la
+puntuación dentro de la escala, no para salirte de ella):
 
 {profile}
 """
@@ -117,7 +123,11 @@ BEDROCK_CONCURRENCY = int(env("BEDROCK_CONCURRENCY", "4"))
 TELEGRAM_ALLOWED_USER_ID = env("TELEGRAM_ALLOWED_USER_ID", "")
 METRIC_NAMESPACE = "AwsNewsDigest"
 
-IMPACT_RANK = {"rompe_compatibilidad": 0, "relevante": 1, "menor": 2}
+# Score mínimo (1-10, asignado por el LLM) para considerar un item relevante.
+MIN_RELEVANCE_SCORE = int(env("MIN_RELEVANCE_SCORE", "6"))
+# Entradas por llamada al LLM.
+ANALYSIS_BATCH_SIZE = int(env("ANALYSIS_BATCH_SIZE", "10"))
+WEEKLY_COST_REPORT = env("WEEKLY_COST_REPORT", "true").lower() == "true"
 
 # Precio orientativo por 1K tokens (USD) para el cálculo de EstimatedCostUsd.
 # Valores por defecto = pricing on-demand de Amazon Nova Lite en Bedrock

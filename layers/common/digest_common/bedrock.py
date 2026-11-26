@@ -18,32 +18,61 @@ _bedrock_runtime = None
 # ejecución, sin nada aún en el dedup) puede agotar fácilmente.
 _BEDROCK_RETRY_CONFIG = Config(retries={"max_attempts": 10, "mode": "adaptive"})
 
-ANALYSIS_TOOL_NAME = "emit_analysis"
+ANALYSIS_TOOL_NAME = "emit_analyses"
+IMPACT_LEVELS = ["menor", "rompe_compatibilidad", "relevante"]
+# Por entrada dentro del lote: con 10 entradas por llamada, el contexto queda
+# en ~4-5K tokens de entrada.
+MAX_BATCH_SUMMARY_CHARS = 1500
+MAX_OUTPUT_TOKENS = 4096
 
 ANALYSIS_TOOL_SCHEMA = {
     "type": "object",
     "properties": {
-        "relevant": {"type": "boolean"},
-        "impact_level": {
-            "type": "string",
-            "enum": ["menor", "rompe_compatibilidad", "relevante"],
-        },
-        "reason": {"type": "string"},
-        "summary_es": {"type": "string"},
+        "analyses": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "score": {"type": "integer", "minimum": 1, "maximum": 10},
+                    "impact_level": {"type": "string", "enum": IMPACT_LEVELS},
+                    "reason": {"type": "string"},
+                    "summary_es": {"type": "string"},
+                },
+                "required": ["id", "score", "impact_level", "reason", "summary_es"],
+                "additionalProperties": False,
+            },
+        }
     },
-    "required": ["relevant", "impact_level", "reason", "summary_es"],
+    "required": ["analyses"],
     "additionalProperties": False,
 }
 
 
 @dataclass
-class AnalysisResult:
-    relevant: bool
+class Analysis:
+    score: int
     impact_level: str
     reason: str
     summary_es: str
+
+
+@dataclass
+class BatchResult:
+    # Solo los ids que el modelo devolvió bien formados; los que falten se
+    # tratan como fallidos (se reintentan en la próxima ejecución).
+    analyses: dict[str, Analysis]
     input_tokens: int
     output_tokens: int
+
+
+@dataclass
+class BatchEntry:
+    id: str
+    title: str
+    summary: str
+    link: str
+    source_name: str
 
 
 def _client():
@@ -53,33 +82,63 @@ def _client():
     return _bedrock_runtime
 
 
-def analyze_entry(
-    title: str,
-    summary: str,
-    link: str,
-    source_name: str,
+def build_batch_prompt(entries: list[BatchEntry]) -> str:
+    parts = [f"Analiza estas {len(entries)} entradas y devuelve un análisis por cada id.\n"]
+    for e in entries:
+        parts.append(
+            f"<entrada id=\"{e.id}\">\n"
+            f"Fuente: {e.source_name}\n"
+            f"Título: {e.title}\n"
+            f"Enlace: {e.link}\n"
+            f"Extracto: {e.summary[:MAX_BATCH_SUMMARY_CHARS]}\n"
+            f"</entrada>"
+        )
+    return "\n".join(parts)
+
+
+def parse_analyses(tool_input: dict[str, Any], expected_ids: set[str]) -> dict[str, Analysis]:
+    """Valida la salida del modelo. Descarta ids desconocidos/duplicados y
+    análisis mal formados en vez de fallar el lote entero."""
+    result: dict[str, Analysis] = {}
+    for raw in tool_input.get("analyses", []) or []:
+        try:
+            item_id = str(raw["id"])
+            score = int(raw["score"])
+            impact = raw["impact_level"]
+            if item_id not in expected_ids or item_id in result or impact not in IMPACT_LEVELS:
+                continue
+            result[item_id] = Analysis(
+                score=min(max(score, 1), 10),
+                impact_level=impact,
+                reason=str(raw.get("reason", "")),
+                summary_es=str(raw["summary_es"]).strip(),
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
+    return result
+
+
+def analyze_batch(
+    entries: list[BatchEntry],
     profile_text: str,
     system_prompt_template: str,
     model_id: Optional[str] = None,
-) -> AnalysisResult:
+) -> BatchResult:
+    """Analiza varias entradas en una sola llamada (menos coste fijo de
+    system prompt por entrada y muchas menos llamadas que con una por entrada)."""
     system_prompt = system_prompt_template.format(profile=profile_text)
-    user_text = (
-        f"Fuente: {source_name}\n"
-        f"Título: {title}\n"
-        f"Enlace: {link}\n"
-        f"Resumen/extracto original:\n{summary}"
-    )
 
     response = _client().converse(
         modelId=model_id or config.BEDROCK_TEXT_MODEL_ID,
         system=[{"text": system_prompt}],
-        messages=[{"role": "user", "content": [{"text": user_text}]}],
+        messages=[{"role": "user", "content": [{"text": build_batch_prompt(entries)}]}],
+        inferenceConfig={"maxTokens": MAX_OUTPUT_TOKENS, "temperature": 0},
         toolConfig={
             "tools": [
                 {
                     "toolSpec": {
                         "name": ANALYSIS_TOOL_NAME,
-                        "description": "Emite el análisis estructurado de relevancia de la entrada.",
+                        "description": "Emite el análisis de relevancia de cada entrada del lote.",
                         "inputSchema": {"json": ANALYSIS_TOOL_SCHEMA},
                     }
                 }
@@ -88,14 +147,9 @@ def analyze_entry(
         },
     )
 
-    tool_input = _extract_tool_input(response)
     usage = response.get("usage", {})
-
-    return AnalysisResult(
-        relevant=bool(tool_input["relevant"]),
-        impact_level=tool_input["impact_level"],
-        reason=tool_input["reason"],
-        summary_es=tool_input["summary_es"],
+    return BatchResult(
+        analyses=parse_analyses(_extract_tool_input(response), {e.id for e in entries}),
         input_tokens=int(usage.get("inputTokens", 0)),
         output_tokens=int(usage.get("outputTokens", 0)),
     )

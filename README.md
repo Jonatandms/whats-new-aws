@@ -76,26 +76,27 @@ corriendo antes de `cdk synth`/`cdk deploy`.
 ## Despliegue continuo (GitHub Actions)
 
 `.github/workflows/deploy.yml` ejecuta los tests en cada push y PR, y en
-cada push a `main` hace `cdk deploy AwsNewsDigestStack`. Se autentica en AWS
-por OIDC: no hay claves de AWS guardadas en GitHub.
+cada push a `main` hace `cdk deploy AwsNewsDigestStack` en `eu-west-1`. Se
+autentica por OIDC con el rol compartido de la cuenta,
+`jdm-github-actions-oidc` (stack `platform-oidc-github`, definida en
+`organization-aws/github.yaml`, la misma que usan jdmdeveloper-portfolio y
+vacantes-web). Este stack solo le adjunta su propia política
+(`whats-new-aws-github-actions-deploy`: asumir los roles del bootstrap de CDK).
 
 Configuración (una sola vez):
 
-1. Desplegar el rol que asume GitHub:
+1. Añadir este repo a la trust policy del rol compartido, en
+   `organization-aws/github.yaml`, y redesplegar `platform-oidc-github`:
 
-   ```bash
-   cdk deploy GithubDeployRoleStack
+   ```yaml
+   - "repo:Jonatandms*/whats-new-aws*:ref:refs/heads/main"
    ```
 
-   Si la cuenta ya tiene un proveedor OIDC para
-   `token.actions.githubusercontent.com` (solo puede haber uno), pon su ARN
-   en `github_oidc_provider_arn` de `cdk.json` antes de desplegar
-   (`aws iam list-open-id-connect-providers`).
-2. En el repo de GitHub, *Settings → Secrets and variables → Actions →
-   Variables*, crear `AWS_DEPLOY_ROLE_ARN` (output `DeployRoleArn` del paso
-   anterior) y `AWS_REGION` (p.ej. `eu-west-1`).
-3. Opcional: en *Settings → Environments → production*, activar *Required
-   reviewers* para aprobar cada despliegue a mano.
+2. Crear el secret `AWS_DEPLOY_ROLE_ARN` en el repo de GitHub con
+   `arn:aws:iam::880562125139:role/jdm-github-actions-oidc`.
+
+El job de deploy no declara `environment:` a propósito: cambiaría el claim
+`sub` del token y dejaría de coincidir con la trust policy.
 
 El parámetro SSM `/news-digest/telegram` sigue creándose a mano (paso de
 Deploy de arriba); el pipeline no lo toca.
@@ -109,6 +110,8 @@ Deploy de arriba); el pipeline no lo toca.
 | `telegram_user_id` | Único user id de Telegram autorizado a usar el bot |
 | `daily_item_limit` | Máximo de items enviados por digest |
 | `dedup_ttl_days` | Ventana de dedup por fuente (días) |
+| `min_relevance_score` | Score mínimo (1-10, asignado por el LLM) para que un item entre en el digest |
+| `weekly_cost_report` | Incluir el coste semanal de la cuenta AWS (Cost Explorer, ~$0.01/semana) en el resumen del lunes |
 | `max_entry_age_days` | Se ignoran entradas de feed más antiguas (días). Debe ser menor que `dedup_ttl_days`, o al caducar el dedup se reenviarían entradas que siguen en el feed |
 | `digest_hour`/`digest_minute` | Hora del digest diario (huso `schedule_timezone`) |
 | `profile_week_day`/`profile_hour`/`profile_minute` | Hora de la reescritura semanal del perfil |
@@ -124,6 +127,15 @@ Deploy de arriba); el pipeline no lo toca.
   fila de botones `N 👍 / N 👎 / N 💬` por item (se parte en varios mensajes
   solo si supera los 4096 caracteres de Telegram). La cabecera indica
   cuántos relevantes hubo en total si se superó `daily_item_limit`.
+- **Relevancia y orden**: el LLM analiza las entradas en lotes de 10 y da a
+  cada una un score 1-10. Entran las que llegan a `min_relevance_score`,
+  ordenadas por score más pequeños bonus (`lambdas/digest_daily/ranking.py`):
+  cambio que rompe compatibilidad, cobertura en varias fuentes y aparición en
+  Hacker News. Cada item muestra su score y cuántas fuentes lo cubren.
+- **Resumen semanal** (lunes, `profile-weekly`): coste de la cuenta AWS de
+  los últimos 7 días frente a la semana anterior (total y top 5 servicios,
+  sin créditos ni reembolsos) y el perfil de preferencias reescrito con el
+  feedback de la semana.
 - **Modo silencio**: si un día no hay items relevantes, no se manda nada a
   Telegram ni se escribe `DIGEST#<fecha>`.
 - **Coste**: `digest-daily` publica `TokensConsumed` y `EstimatedCostUsd`

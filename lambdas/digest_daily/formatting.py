@@ -33,7 +33,13 @@ def format_header(
 def format_item(index: int, item: dict) -> str:
     emoji = IMPACT_EMOJI.get(item["impact_level"], "⚪")
     title = html.escape(item["title"] or "(sin título)")
-    source = html.escape(item.get("source_name") or item["source"])
+    meta = [html.escape(item.get("source_name") or item["source"])]
+    extra_sources = int(item.get("source_count", 1)) - 1
+    if extra_sources > 0:
+        meta.append(f"+{extra_sources} fuente{'s' if extra_sources > 1 else ''}")
+    if "score" in item:
+        meta.append(f"{int(item['score'])}/10")
+    source = " · ".join(meta)
     summary = item["summary_es"]
     if len(summary) > MAX_SUMMARY_CHARS:
         summary = summary[: MAX_SUMMARY_CHARS - 1].rstrip() + "…"

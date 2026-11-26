@@ -2,8 +2,10 @@
 import datetime as dt
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 
 import boto3
+import ranking
 from digest_common import bedrock, config, dedup, dynamo, hashing, telegram
 from feeds import fetch_entries
 from formatting import build_message_text, format_header, format_item, pack_messages
@@ -112,26 +114,34 @@ def _cluster(candidates: list[dict]) -> list[list[dict]]:
     )
 
 
-def _analyze_cluster(cluster: list[dict], profile_text: str):
-    representative = cluster[0]
-    entry, source = representative["entry"], representative["source"]
+def _batches(seq: list, size: int) -> list[list]:
+    return [seq[i : i + size] for i in range(0, len(seq), size)]
+
+
+def _analyze_batch(clusters: list[list[dict]], profile_text: str):
+    """Devuelve ([(cluster, Analysis | None)], input_tokens, output_tokens).
+    Un cluster con None no se marca como visto y se reintenta mañana."""
+    entries = [
+        bedrock.BatchEntry(
+            id=f"e{i}",
+            title=cluster[0]["entry"].title,
+            summary=cluster[0]["entry"].summary,
+            link=cluster[0]["entry"].link,
+            source_name=cluster[0]["source"].name,
+        )
+        for i, cluster in enumerate(clusters)
+    ]
     try:
-        result = bedrock.analyze_entry(
-            title=entry.title,
-            summary=entry.summary,
-            link=entry.link,
-            source_name=source.name,
-            profile_text=profile_text,
-            system_prompt_template=config.RELEVANCE_SYSTEM_PROMPT,
-        )
+        result = bedrock.analyze_batch(entries, profile_text, config.RELEVANCE_SYSTEM_PROMPT)
     except Exception:
-        logger.exception(
-            "Análisis LLM falló para %r (source=%s), se reintentará en la próxima ejecución",
-            entry.title,
-            source.slug,
-        )
-        return cluster, None
-    return cluster, result
+        logger.exception("Análisis LLM falló para un lote de %d entradas; se reintentará", len(clusters))
+        return [(c, None) for c in clusters], 0, 0
+
+    missing = [e.title for e in entries if e.id not in result.analyses]
+    if missing:
+        logger.warning("El modelo no devolvió análisis para %d entradas: %s", len(missing), missing)
+    pairs = [(c, result.analyses.get(e.id)) for c, e in zip(clusters, entries)]
+    return pairs, result.input_tokens, result.output_tokens
 
 
 def _send_digest(chat_id: str, today: str, header: str, items: list[dict]) -> None:
@@ -165,21 +175,24 @@ def lambda_handler(event, context):
     clusters = _cluster(candidates)
 
     with ThreadPoolExecutor(config.BEDROCK_CONCURRENCY) as pool:
-        results = list(pool.map(lambda c: _analyze_cluster(c, profile_text), clusters))
+        batch_results = list(
+            pool.map(lambda b: _analyze_batch(b, profile_text), _batches(clusters, config.ANALYSIS_BATCH_SIZE))
+        )
 
-    total_input_tokens = 0
-    total_output_tokens = 0
+    total_input_tokens = sum(r[1] for r in batch_results)
+    total_output_tokens = sum(r[2] for r in batch_results)
     analyzed_items = []
     processed_clusters = []
 
-    for cluster, result in results:
-        if result is None:
-            continue
-        processed_clusters.append(cluster)
-        total_input_tokens += result.input_tokens
-        total_output_tokens += result.output_tokens
-        if result.relevant:
+    for pairs, _, _ in batch_results:
+        for cluster, analysis in pairs:
+            if analysis is None:
+                continue
+            processed_clusters.append(cluster)
+            if analysis.score < config.MIN_RELEVANCE_SCORE:
+                continue
             representative = cluster[0]
+            source_slugs = {member["source"].slug for member in cluster}
             analyzed_items.append(
                 {
                     "hash": representative["hash"],
@@ -187,13 +200,15 @@ def lambda_handler(event, context):
                     "link": representative["entry"].link,
                     "source": representative["source"].slug,
                     "source_name": representative["source"].name,
-                    "impact_level": result.impact_level,
-                    "summary_es": result.summary_es,
+                    "source_count": len(source_slugs),
+                    "impact_level": analysis.impact_level,
+                    "score": analysis.score,
+                    "final_score": Decimal(str(ranking.final_score(analysis.score, analysis.impact_level, source_slugs))),
+                    "summary_es": analysis.summary_es,
                 }
             )
 
-    # sort es estable: a igual impacto se mantiene el orden de config.SOURCES
-    analyzed_items.sort(key=lambda it: config.IMPACT_RANK.get(it["impact_level"], 99))
+    analyzed_items = ranking.rank(analyzed_items)
     top_items = analyzed_items[: config.DAILY_ITEM_LIMIT]
 
     cost_usd = bedrock.estimate_cost_usd(total_input_tokens, total_output_tokens)

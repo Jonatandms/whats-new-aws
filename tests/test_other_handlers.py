@@ -55,3 +55,60 @@ def test_webhook_returns_200_when_processing_fails(webhook_env, monkeypatch):
     event = {**webhook_env, "body": '{"update_id": 1, "callback_query": {"id": "q"}}'}
 
     assert webhook.lambda_handler(event, None)["statusCode"] == 200
+
+
+class FakeWeeklyDynamo:
+    def __init__(self, items):
+        self.items = items
+        self.puts = []
+
+    def get_item(self, pk, sk):
+        return self.items.get((pk, sk))
+
+    def put_item(self, pk, sk, attrs=None, **kw):
+        self.puts.append((pk, sk, attrs))
+
+    def query_by_pk(self, pk, sk_prefix=None):
+        return [v for (p, _), v in self.items.items() if p == pk]
+
+
+@pytest.fixture
+def weekly_env(monkeypatch):
+    sent = []
+    monkeypatch.setattr(profile_weekly, "_today", lambda: dt.date(2026, 11, 23))
+    monkeypatch.setattr(profile_weekly.telegram, "send_message", lambda chat_id, text, **kw: sent.append(text))
+    monkeypatch.setattr(profile_weekly, "_cost_section", lambda: "💸 coste")
+    return sent
+
+
+def test_weekly_sends_cost_and_updated_profile(weekly_env, monkeypatch):
+    fake = FakeWeeklyDynamo({
+        ("CONFIG#telegram", "chat"): {"chat_id": 1},
+        ("FEEDBACK#2026-11-20", "ENTRY#abc"): {"sk": "ENTRY#abc", "vote": "down", "reason": "<demasiado básico>"},
+    })
+    monkeypatch.setattr(profile_weekly, "dynamo", fake)
+    monkeypatch.setattr(profile_weekly.bedrock, "rewrite_profile", lambda **kw: ("Prefiere <avanzado>", 1, 1))
+
+    result = profile_weekly.lambda_handler({}, None)
+
+    assert result == {"status": "updated", "feedback_count": 1, "summary_sent": True}
+    assert fake.puts[0][2]["text"] == "Prefiere <avanzado>"
+    assert "💸 coste" in weekly_env[0]
+    assert "Prefiere &lt;avanzado&gt;" in weekly_env[0]
+
+
+def test_weekly_without_feedback_still_sends_costs(weekly_env, monkeypatch):
+    monkeypatch.setattr(profile_weekly, "dynamo", FakeWeeklyDynamo({("CONFIG#telegram", "chat"): {"chat_id": 1}}))
+
+    result = profile_weekly.lambda_handler({}, None)
+
+    assert result["status"] == "no_feedback"
+    assert "el perfil no cambia" in weekly_env[0]
+
+
+def test_weekly_sends_nothing_without_feedback_nor_costs(weekly_env, monkeypatch):
+    monkeypatch.setattr(profile_weekly, "dynamo", FakeWeeklyDynamo({("CONFIG#telegram", "chat"): {"chat_id": 1}}))
+    monkeypatch.setattr(profile_weekly, "_cost_section", lambda: None)
+
+    assert profile_weekly.lambda_handler({}, None)["summary_sent"] is False
+    assert weekly_env == []

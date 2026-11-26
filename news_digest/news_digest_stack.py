@@ -61,6 +61,8 @@ class NewsDigestStack(Stack):
         cost_alert_threshold_usd = ctx("cost_alert_threshold_usd")
         alert_email = ctx("alert_email") or ""
         schedule_timezone = ctx("schedule_timezone")
+        weekly_cost_report = ctx("weekly_cost_report") is not False
+        min_relevance_score = str(ctx("min_relevance_score") or 6)
 
         # ---------------------------------------------------------------
         # DynamoDB — single table
@@ -115,6 +117,7 @@ class NewsDigestStack(Stack):
                 "DAILY_ITEM_LIMIT": daily_item_limit,
                 "DEDUP_TTL_DAYS": dedup_ttl_days,
                 "MAX_ENTRY_AGE_DAYS": max_entry_age_days,
+                "MIN_RELEVANCE_SCORE": min_relevance_score,
                 "COST_ALERT_THRESHOLD_USD": str(cost_alert_threshold_usd),
             },
         )
@@ -146,7 +149,7 @@ class NewsDigestStack(Stack):
             layers=[common_layer],
             timeout=Duration.minutes(2),
             memory_size=256,
-            environment=common_env,
+            environment={**common_env, "WEEKLY_COST_REPORT": str(weekly_cost_report).lower()},
         )
 
         # ---------------------------------------------------------------
@@ -165,6 +168,13 @@ class NewsDigestStack(Stack):
         for statement in telegram_param_read_statements:
             digest_daily_fn.add_to_role_policy(statement)
             telegram_webhook_fn.add_to_role_policy(statement)
+            profile_weekly_fn.add_to_role_policy(statement)  # resumen semanal
+
+        if weekly_cost_report:
+            # Cost Explorer no admite permisos a nivel de recurso.
+            profile_weekly_fn.add_to_role_policy(
+                iam.PolicyStatement(actions=["ce:GetCostAndUsage"], resources=["*"])
+            )
 
         for statement in self._bedrock_invoke_statements(bedrock_text_model_id):
             digest_daily_fn.add_to_role_policy(statement)
@@ -179,6 +189,36 @@ class NewsDigestStack(Stack):
                 resources=["*"],
                 conditions={"StringEquals": {"cloudwatch:namespace": "AwsNewsDigest"}},
             )
+        )
+
+        # ---------------------------------------------------------------
+        # IAM — GitHub Actions deploy role
+        # ---------------------------------------------------------------
+        # El rol y el proveedor OIDC ("jdm-github-actions-oidc") viven en la
+        # stack compartida "platform-oidc-github" (organization-aws/github.yaml),
+        # donde este repo debe estar en la lista de `sub` de confianza. Aquí
+        # solo se importa y se le adjunta una política con nombre propio:
+        # add_to_principal_policy sobre el rol importado generaría una
+        # "default policy" con el mismo nombre que la de otros stacks que
+        # importan el mismo rol, y CloudFormation rechazaría el deploy.
+        github_actions_role = iam.Role.from_role_arn(
+            self,
+            "GithubActionsDeployRole",
+            f"arn:aws:iam::{self.account}:role/jdm-github-actions-oidc",
+        )
+        iam.Policy(
+            self,
+            "GithubActionsDeployPolicy",
+            policy_name="whats-new-aws-github-actions-deploy",
+            roles=[github_actions_role],
+            statements=[
+                # "cdk deploy" solo necesita asumir los roles del bootstrap de
+                # CDK; son ellos los que tienen permisos sobre CloudFormation.
+                iam.PolicyStatement(
+                    actions=["sts:AssumeRole"],
+                    resources=[f"arn:aws:iam::{self.account}:role/cdk-hnb659fds-*-role-{self.account}-{self.region}"],
+                ),
+            ],
         )
 
         # ---------------------------------------------------------------
