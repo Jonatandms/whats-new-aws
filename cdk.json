@@ -1,0 +1,44 @@
+{
+  "app": "python app.py",
+  "watch": {
+    "include": ["**"],
+    "exclude": [
+      "README.md",
+      "cdk*.json",
+      "requirements*.txt",
+      "source.bat",
+      "**/__pycache__",
+      "**/*.pyc",
+      ".venv",
+      "cdk.out",
+      "tests"
+    ]
+  },
+  "context": {
+    "@aws-cdk/aws-lambda:recognizeLayerVersion": true,
+    "@aws-cdk/core:checkSecretUsage": true,
+    "@aws-cdk/core:target-partitions": ["aws"],
+    "@aws-cdk/aws-iam:minimizePolicies": true,
+    "@aws-cdk/core:validateSnapshotRemovalPolicy": true,
+    "@aws-cdk/aws-lambda:recognizeVersionProps": true,
+    "@aws-cdk/aws-lambda:useCdkManagedLogGroup": true,
+
+    "bedrock_text_model_id": "eu.amazon.nova-lite-v1:0",
+    "bedrock_embed_model_id": "amazon.titan-embed-text-v2:0",
+    "telegram_user_id": "1202336013",
+    "daily_item_limit": 8,
+    "dedup_ttl_days": 40,
+    "max_entry_age_days": 7,
+    "digest_hour": "9",
+    "digest_minute": "0",
+    "profile_week_day": "MON",
+    "profile_hour": "9",
+    "profile_minute": "0",
+    "schedule_timezone": "Europe/Madrid",
+    "cost_alert_threshold_usd": 1.0,
+    "alert_email": "",
+
+    "github_repo": "Jonatandms/whats-new-aws",
+    "github_oidc_provider_arn": ""
+  }
+}

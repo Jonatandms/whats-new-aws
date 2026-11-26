@@ -1,0 +1,3 @@
+-r requirements.txt
+-r lambdas/digest_daily/requirements.txt
+pytest>=8.0.0

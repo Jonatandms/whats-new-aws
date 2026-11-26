@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+cdk.out/
+*.egg-info/
+.pytest_cache/
+.env
+
+# Ficheros ajenos al proyecto (binarios grandes / descargas)
+*.zip
+*.torrent
