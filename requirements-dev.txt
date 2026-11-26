@@ -1,3 +1,7 @@
 -r requirements.txt
+-r layers/common/requirements.txt
 -r lambdas/digest_daily/requirements.txt
+# boto3 lo aporta el runtime de Lambda (no va en el layer), pero los tests
+# importan los módulos que lo usan.
+boto3>=1.34.0
 pytest>=8.0.0
